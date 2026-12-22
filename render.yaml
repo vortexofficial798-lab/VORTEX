@@ -1,0 +1,33 @@
+# Render Blueprint: one click to create the web service, HTTPS and the persistent disk.
+# Persistent disks require a paid instance type (starter or higher).
+services:
+  - type: web
+    name: vortex-site
+    runtime: node
+    plan: starter
+    buildCommand: npm install
+    startCommand: node server.js
+    healthCheckPath: /api/health
+    disk:
+      name: vortex-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: DATA_DIR
+        value: /var/data
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: OWNER_EMAIL
+        sync: false
+      - key: OWNER_PASSWORD
+        sync: false
+      - key: PAYMENT_BANK
+        sync: false
+      - key: PAYMENT_CARDHOLDER
+        sync: false
+      - key: PAYMENT_CARD_NUMBER
+        sync: false

@@ -1,0 +1,31 @@
+# Dependencies (installed on the server with `npm install`)
+node_modules/
+
+# Runtime data: database, sessions, customer receipts. Never commit these.
+data/
+uploads/
+*.db
+*.db-wal
+*.db-shm
+
+# Secrets and local settings. Never commit these.
+.env
+.env.*
+!.env.example
+
+# Logs and OS/editor files
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local backups and temporary migration scripts
+*.backup
+*.before-*
+public.backup/
+fix-wallet-*.js
+upgrade-*.js
+*.zip
+
+.envVortexOfficial
