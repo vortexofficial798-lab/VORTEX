@@ -58,6 +58,9 @@ export async function register(view, { query }) {
       <form novalidate id="registerForm" class="form">
         <label for="regEmail">ایمیل</label>
         <input id="regEmail" class="input" type="email" name="email" autocomplete="email" dir="ltr" required>
+        <label for="inviteCode">کد دعوت (اختیاری)</label>
+        <input id="inviteCode" class="input" type="text" name="inviteCode" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" dir="ltr" placeholder="کد ۸ رقمی دوستتان">
+        <p class="hint">اگر کد دعوت دارید، وارد کنید.</p>
         <label for="regPass">رمز عبور</label>
         <input id="regPass" class="input" type="password" name="password" autocomplete="new-password" dir="ltr" minlength="8" required>
         <p class="hint">حداقل ۸ کاراکتر.</p>
@@ -81,7 +84,12 @@ export async function register(view, { query }) {
     const btn = form.querySelector("button[type=submit]");
     setBusy(btn, true, "در حال ساخت حساب…");
     try {
-      const res = await post("/api/register", { email, password });
+      const inviteCode = (form.inviteCode.value || "").trim();
+      if (inviteCode && !/^\d{8}$/.test(inviteCode)) {
+        formError(form, "کد دعوت باید ۸ رقم باشد.");
+        return;
+      }
+      const res = await post("/api/register", { email, password, inviteCode });
       setUser(res.user);
       toast("حساب شما ساخته شد.", "ok");
       location.hash = next;
@@ -112,6 +120,7 @@ export async function account(view) {
       </section>
       <nav class="menu-list" aria-label="حساب کاربری">
         <a href="#/wallet">${icon("wallet")}<span>کیف پول من</span>${icon("arrow")}</a>
+        <a href="#/referrals">${icon("users")}<span>دعوت دوستان و پاداش‌ها</span>${icon("arrow")}</a>
         <a href="#/orders">${icon("bag")}<span>سفارش‌های من</span>${icon("arrow")}</a>
         <a href="#/track">${icon("search")}<span>پیگیری سفارش با کد</span>${icon("arrow")}</a>
         <a href="#/cart">${icon("cart")}<span>سبد خرید</span>${icon("arrow")}</a>
@@ -181,5 +190,54 @@ export async function wallet(view) {
     };
   } catch (err) {
     view.innerHTML = '<div class="empty-state"><p>' + esc(err.message) + '</p><a href="#/account">بازگشت</a></div>';
+  }
+}
+
+
+export async function referrals(view) {
+  view.innerHTML = `
+    <header class="page-head"><h1>دعوت دوستان</h1></header>
+    <section class="detail-card"><p>در حال دریافت اطلاعات دعوت‌ها...</p></section>`;
+  try {
+    const data = await get("/api/referrals");
+    const rewards = (data.rewards || []).map(r => `
+      <div class="summary-row">
+        <span>${esc(r.note || (r.reward_type === "config" ? "جایزه حجم" : "پاداش کیف پول"))}</span>
+        <strong>${r.reward_type === "wallet_credit" ? money(r.amount) : esc(String(r.amount) + " گیگ")} — ${r.status === "credited" ? "واریز شده" : r.status === "pending" ? "در انتظار تحویل" : esc(r.status)}</strong>
+      </div>
+    `).join("");
+
+    view.innerHTML = `
+      <header class="page-head"><h1>دعوت دوستان</h1></header>
+      <section class="detail-card">
+        <h2>کد دعوت شما</h2>
+        <p class="muted">این کد را برای دوستانتان بفرستید تا هنگام ثبت‌نام وارد کنند.</p>
+        <div class="summary-rows">
+          <div><dt>کد اختصاصی</dt><dd dir="ltr"><strong>${esc(data.code || "هنوز ساخته نشده")}</strong></dd></div>
+          <div><dt>کل دعوت‌ها</dt><dd>${Number(data.totalInvites || 0)}</dd></div>
+          <div><dt>دعوت‌های دارای خرید موفق</dt><dd>${Number(data.successfulInvites || 0)}</dd></div>
+        </div>
+        <button class="btn btn-primary" type="button" id="copyReferralCode" ${data.code ? "" : "disabled"}>کپی کد دعوت</button>
+      </section>
+      <section class="detail-card">
+        <h2>پاداش‌های شما</h2>
+        ${rewards || '<p class="muted">هنوز پاداشی ثبت نشده است.</p>'}
+      </section>
+      <p class="muted">پاداش‌های حجمی تا زمان تحویل، با وضعیت «در انتظار تحویل» نمایش داده می‌شوند.</p>
+    `;
+
+    const copy = view.querySelector("#copyReferralCode");
+    if (copy && data.code) {
+      copy.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(String(data.code));
+          toast("کد دعوت کپی شد.", "ok");
+        } catch {
+          toast("کپی خودکار انجام نشد؛ کد را دستی کپی کنید.", "error");
+        }
+      });
+    }
+  } catch (err) {
+    view.innerHTML = `<section class="detail-card"><p class="field-error">${esc(err.message || "خطا در دریافت اطلاعات دعوت‌ها")}</p></section>`;
   }
 }

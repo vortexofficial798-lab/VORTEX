@@ -18,6 +18,7 @@ const routes = [
   { re: /^\/register$/, page: account.register, name: "account" },
   { re: /^\/account$/, page: account.account, name: "account", auth: true },
   { re: /^\/wallet$/, page: account.wallet, name: "account", auth: true },
+  { re: /^\/referrals$/, page: account.referrals, name: "account", auth: true },
   { re: /^\/orders$/, page: commerce.orders, name: "orders", auth: true },
   { re: /^\/orders\/(\d+)$/, page: commerce.orderDetail, name: "orders", auth: true },
   { re: /^\/track$/, page: commerce.track, name: "track", auth: true },

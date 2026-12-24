@@ -192,10 +192,46 @@ function createApp(options = {}) {
     if (db.prepare("SELECT 1 FROM users WHERE email = ?").get(email)) {
       return res.status(409).json({ error: "این ایمیل قبلاً ثبت شده است." });
     }
+    const inviteCode = String(body.inviteCode || "").trim();
+    let inviter = null;
+
+    if (inviteCode) {
+      if (!/^\d{8}$/.test(inviteCode)) {
+        return res.status(400).json({ error: "کد دعوت باید ۸ رقم باشد." });
+      }
+      inviter = db.prepare("SELECT id FROM users WHERE referral_code = ?").get(inviteCode);
+      if (!inviter) {
+        return res.status(400).json({ error: "کد دعوت معتبر نیست." });
+      }
+    }
+
     const hash = bcrypt.hashSync(password, config.bcryptRounds);
-    const info = db.prepare("INSERT INTO users(email, password_hash) VALUES(?, ?)").run(email, hash);
-    ensureWallet(Number(info.lastInsertRowid));
-    const user = { id: Number(info.lastInsertRowid), email, role: "customer" };
+    const createCustomer = db.transaction(() => {
+      const info = db.prepare(
+        "INSERT INTO users(email, password_hash, referred_by_user_id) VALUES(?, ?, ?)"
+      ).run(email, hash, inviter ? inviter.id : null);
+
+      const userId = Number(info.lastInsertRowid);
+      ensureWallet(userId);
+
+      let referralCode;
+      do {
+        referralCode = String(crypto.randomInt(10000000, 100000000));
+      } while (db.prepare("SELECT 1 FROM users WHERE referral_code = ?").get(referralCode));
+
+      db.prepare("UPDATE users SET referral_code = ? WHERE id = ?").run(referralCode, userId);
+
+      if (inviter) {
+        db.prepare(
+          "INSERT INTO referrals(inviter_user_id, invitee_user_id) VALUES(?, ?)"
+        ).run(inviter.id, userId);
+      }
+
+      return userId;
+    });
+
+    const userId = createCustomer();
+    const user = { id: userId, email, role: "customer" };
     startSession(req, user, (err) => {
       if (err) return next(err);
       res.json({ ok: true, user });
@@ -289,6 +325,41 @@ function createApp(options = {}) {
 
 
   // ---- customer wallet ----
+
+  // ---- customer referrals ----
+  app.get("/api/referrals", requireAuth, (req, res) => {
+    const userId = req.session.user.id;
+    const user = db.prepare(
+      "SELECT referral_code FROM users WHERE id = ?"
+    ).get(userId);
+
+    const counts = db.prepare(`
+      SELECT
+        COUNT(*) AS total,
+        SUM(CASE WHEN EXISTS (
+          SELECT 1 FROM orders o
+          WHERE o.user_id = r.invitee_user_id
+            AND o.status IN ('approved', 'delivered')
+        ) THEN 1 ELSE 0 END) AS successful
+      FROM referrals r
+      WHERE r.inviter_user_id = ?
+    `).get(userId);
+
+    const rewards = db.prepare(`
+      SELECT reward_type, amount, status, note, created_at
+      FROM referral_rewards
+      WHERE user_id = ?
+      ORDER BY id DESC
+    `).all(userId);
+
+    res.json({
+      code: user ? user.referral_code : null,
+      totalInvites: counts.total || 0,
+      successfulInvites: counts.successful || 0,
+      rewards
+    });
+  });
+
   app.get("/api/wallet", requireAuth, (req, res) => {
     const wallet = ensureWallet(req.session.user.id);
     const transactions = db.prepare(
@@ -604,6 +675,104 @@ function createApp(options = {}) {
     });
   });
 
+
+  function processReferralRewards(buyerUserId) {
+    const process = db.transaction(() => {
+      const referral = db.prepare(
+        "SELECT inviter_user_id FROM referrals WHERE invitee_user_id = ?"
+      ).get(buyerUserId);
+
+      if (!referral) return;
+
+      const inviterId = referral.inviter_user_id;
+
+      const successfulCount = db.prepare(`
+        SELECT COUNT(*) AS n
+        FROM referrals r
+        WHERE r.inviter_user_id = ?
+          AND EXISTS (
+            SELECT 1 FROM orders o
+            WHERE o.user_id = r.invitee_user_id
+              AND o.status IN ('approved', 'delivered')
+          )
+      `).get(inviterId).n;
+
+      if (successfulCount >= 3) {
+        const inserted = db.prepare(`
+          INSERT OR IGNORE INTO referral_rewards
+          (user_id, reward_key, reward_type, amount, status, note)
+          VALUES (?, 'direct-3-wallet', 'wallet_credit', 150000, 'credited',
+                  'پاداش سه خرید موفق دعوت‌شدگان')
+        `).run(inviterId);
+
+        if (inserted.changes === 1) {
+          const wallet = db.prepare(
+            "SELECT id, balance FROM wallets WHERE user_id = ?"
+          ).get(inviterId);
+
+          if (!wallet) throw new Error("کیف پول دعوت‌کننده پیدا نشد.");
+
+          const newBalance = wallet.balance + 150000;
+          db.prepare("UPDATE wallets SET balance = ? WHERE id = ?")
+            .run(newBalance, wallet.id);
+
+          db.prepare(`
+            INSERT INTO wallet_transactions
+            (wallet_id, type, amount, balance_after, note)
+            VALUES (?, 'credit', 150000, ?, 'پاداش دعوت سه مشتری با خرید موفق')
+          `).run(wallet.id, newBalance);
+
+          db.prepare(`
+            INSERT INTO user_notifications (user_id, title, body)
+            VALUES (?, 'پاداش دعوت', '۱۵۰ هزار تومان به کیف پول شما اضافه شد.')
+          `).run(inviterId);
+
+          db.prepare(`
+            INSERT OR IGNORE INTO referral_rewards
+            (user_id, reward_key, reward_type, amount, status, note)
+            VALUES (?, 'direct-3-config-10gb', 'config', 10, 'pending',
+                    'جایزه ۱۰ گیگ؛ در انتظار تحویل')
+          `).run(inviterId);
+        }
+      }
+
+      const tierTwo = db.prepare(`
+        SELECT r.invitee_user_id AS child_id
+        FROM referrals r
+        WHERE r.inviter_user_id = ?
+          AND (
+            SELECT COUNT(*)
+            FROM referrals rr
+            WHERE rr.inviter_user_id = r.invitee_user_id
+              AND EXISTS (
+                SELECT 1 FROM orders o
+                WHERE o.user_id = rr.invitee_user_id
+                  AND o.status IN ('approved', 'delivered')
+              )
+          ) >= 3
+        LIMIT 1
+      `).get(inviterId);
+
+      if (tierTwo) {
+        const inserted = db.prepare(`
+          INSERT OR IGNORE INTO referral_rewards
+          (user_id, reward_key, reward_type, amount, status, note)
+          VALUES (?, 'tier2-20gb', 'config', 20, 'pending',
+                  'جایزه سطح دوم ۲۰ گیگ؛ در انتظار تحویل')
+        `).run(inviterId);
+
+        if (inserted.changes === 1) {
+          db.prepare(`
+            INSERT INTO user_notifications (user_id, title, body)
+            VALUES (?, 'پاداش دعوت سطح دوم', 'جایزه ۲۰ گیگ شما ثبت شد و در انتظار تحویل است.')
+          `).run(inviterId);
+        }
+      }
+    });
+
+    process();
+  }
+
   app.post("/api/admin/orders/:id/status", requireOwner, (req, res) => {
     const id = parseId(req.params.id);
     const status = String((req.body || {}).status || "");
@@ -633,6 +802,11 @@ function createApp(options = {}) {
 
     if (result.changes !== 1) {
       return res.status(409).json({ error: "وضعیت سفارش هم‌زمان تغییر کرده است. صفحه را تازه‌سازی کنید." });
+    }
+
+    if (status === "approved") {
+      const buyer = db.prepare("SELECT user_id FROM orders WHERE id = ?").get(order.id);
+      if (buyer) processReferralRewards(buyer.user_id);
     }
 
     notify(

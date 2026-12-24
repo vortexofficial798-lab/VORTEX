@@ -1,6 +1,7 @@
 "use strict";
 
 const fs = require("fs");
+const crypto = require("crypto");
 const path = require("path");
 const Database = require("better-sqlite3");
 
@@ -107,8 +108,69 @@ function openDatabase(dbFile) {
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
   db.exec(SCHEMA);
+  migrateReferrals(db);
   seedProducts(db);
   return db;
+}
+
+
+function migrateReferrals(db) {
+  const columns = db.prepare("PRAGMA table_info(users)").all().map(c => c.name);
+
+  if (!columns.includes("referral_code")) {
+    db.exec("ALTER TABLE users ADD COLUMN referral_code TEXT");
+  }
+  if (!columns.includes("referred_by_user_id")) {
+    db.exec("ALTER TABLE users ADD COLUMN referred_by_user_id INTEGER");
+  }
+
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_referral_code
+      ON users(referral_code) WHERE referral_code IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS referrals (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      inviter_user_id INTEGER NOT NULL,
+      invitee_user_id INTEGER NOT NULL UNIQUE,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY(inviter_user_id) REFERENCES users(id),
+      FOREIGN KEY(invitee_user_id) REFERENCES users(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS referral_rewards (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      reward_key TEXT NOT NULL UNIQUE,
+      reward_type TEXT NOT NULL,
+      amount INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'pending',
+      note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY(user_id) REFERENCES users(id)
+    );
+  `);
+
+  const users = db.prepare(
+    "SELECT id FROM users WHERE referral_code IS NULL OR referral_code = ''"
+  ).all();
+
+  const exists = db.prepare(
+    "SELECT 1 FROM users WHERE referral_code = ?"
+  );
+  const update = db.prepare(
+    "UPDATE users SET referral_code = ? WHERE id = ?"
+  );
+
+  const assign = db.transaction(() => {
+    for (const user of users) {
+      let code;
+      do {
+        code = String(crypto.randomInt(10000000, 100000000));
+      } while (exists.get(code));
+      update.run(code, user.id);
+    }
+  });
+  assign();
 }
 
 function seedProducts(db) {
