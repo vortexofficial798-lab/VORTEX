@@ -341,7 +341,7 @@ function createApp(options = {}) {
       SELECT COUNT(*) AS total,
       SUM(CASE WHEN EXISTS (
         SELECT 1 FROM orders o WHERE o.user_id = r.invitee_user_id
-        AND o.status IN (approved, delivered)
+        AND o.status IN ('approved', 'delivered')
       ) THEN 1 ELSE 0 END) AS successful
       FROM referrals r WHERE r.inviter_user_id = ?
     `).get(userId);
