@@ -329,31 +329,28 @@ function createApp(options = {}) {
   // ---- customer referrals ----
   app.get("/api/referrals", requireAuth, (req, res) => {
     const userId = req.session.user.id;
-    const user = db.prepare(
-      "SELECT referral_code FROM users WHERE id = ?"
-    ).get(userId);
-
+    let user = db.prepare("SELECT referral_code FROM users WHERE id = ?").get(userId);
+    if (!user || !user.referral_code) {
+      let code;
+      do { code = String(crypto.randomInt(10000000, 100000000)); }
+      while (db.prepare("SELECT 1 FROM users WHERE referral_code = ?").get(code));
+      db.prepare("UPDATE users SET referral_code = ? WHERE id = ?").run(code, userId);
+      user = { referral_code: code };
+    }
     const counts = db.prepare(`
-      SELECT
-        COUNT(*) AS total,
-        SUM(CASE WHEN EXISTS (
-          SELECT 1 FROM orders o
-          WHERE o.user_id = r.invitee_user_id
-            AND o.status IN ('approved', 'delivered')
-        ) THEN 1 ELSE 0 END) AS successful
-      FROM referrals r
-      WHERE r.inviter_user_id = ?
+      SELECT COUNT(*) AS total,
+      SUM(CASE WHEN EXISTS (
+        SELECT 1 FROM orders o WHERE o.user_id = r.invitee_user_id
+        AND o.status IN (approved, delivered)
+      ) THEN 1 ELSE 0 END) AS successful
+      FROM referrals r WHERE r.inviter_user_id = ?
     `).get(userId);
-
     const rewards = db.prepare(`
       SELECT reward_type, amount, status, note, created_at
-      FROM referral_rewards
-      WHERE user_id = ?
-      ORDER BY id DESC
+      FROM referral_rewards WHERE user_id = ? ORDER BY id DESC
     `).all(userId);
-
     res.json({
-      code: user ? user.referral_code : null,
+      code: user.referral_code,
       totalInvites: counts.total || 0,
       successfulInvites: counts.successful || 0,
       rewards
